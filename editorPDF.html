@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Transformar PDF → XLSX / DOCX — (estilo BRC)</title>
+
+  <!-- Fonts + libs -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- docx UMD (gera .docx no browser) - fallback para .doc se necessário -->
+  <script src="https://unpkg.com/docx@7.3.0/build/index.umd.js"></script>
+
+  <style>
+    :root{
+      --bg:#f1f3f5; --card:#fff; --darkTop1:#0b1220; --darkTop2:#0d1630;
+      --btn:#0f1724; --btn-text:#fff; --muted:#6b7280; --accent:#0b5ed7;
+    }
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Arial;background:var(--bg);color:#0b1220}
+    /* Topbar estilo BRC */
+    .topbar{background:linear-gradient(180deg,var(--darkTop1) 0%, var(--darkTop2) 100%);color:#fff;padding:16px 22px;border-bottom:4px solid rgba(0,0,0,0.06)}
+    .brand{display:flex;gap:12px;align-items:center}
+    .brand h1{font-size:18px;margin:0;font-weight:700}
+    .brand .sub{font-size:13px;color:#dfe8ff;opacity:0.9;margin-top:4px}
+    /* Container */
+    .shell{max-width:1200px;margin:20px auto;padding:0 16px}
+    .card{background:var(--card);border-radius:12px;padding:16px;box-shadow:0 10px 30px rgba(11,18,32,0.06)}
+    .controls{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
+    label{font-size:13px;color:var(--muted);display:block;margin-bottom:6px}
+    input[type=file],select,input[type=text],button,textarea{padding:10px;border-radius:8px;border:1px solid #e6edf3;font-size:14px}
+    .btn{background:var(--btn);color:var(--btn-text);padding:10px 14px;border-radius:8px;border:none;cursor:pointer;font-weight:700}
+    .btn.secondary{background:#eef2f6;color:var(--darkTop1);border:1px solid #dfe7ef}
+    .layout{display:flex;gap:14px;margin-top:12px}
+    .left, .right {background:linear-gradient(180deg,#fff,#fbfdff);border-radius:10px;padding:12px;border:1px solid #eef2f6}
+    .left{flex:0 0 55%;min-height:520px}
+    .right{flex:1;min-height:520px}
+    .viewer{position:relative;border-radius:8px;overflow:auto;background:#f6f7fb;border:1px solid #e9f0f7;padding:10px;height:100%}
+    canvas.pageCanvas{display:block;margin:8px auto;box-shadow:0 4px 14px rgba(11,18,32,0.03)}
+    /* text overlay (editable) */
+    .textLayer{position:absolute;top:0;left:0;pointer-events:none}
+    .textLayer span{position:absolute;white-space:pre;pointer-events:auto;cursor:text}
+    .textLayer span[contenteditable]{outline:none}
+    /* table area */
+    .tableWrap{max-height:420px;overflow:auto;border-radius:8px;border:1px solid #e9f0f7;padding:8px;background:white}
+    table{border-collapse:collapse;width:100%;font-size:14px}
+    th,td{border:1px solid #e6eef7;padding:8px}
+    thead th{background:#0f1724;color:#fff}
+    td[contenteditable]{background:#fff}
+    .actions{display:flex;gap:8px;margin-top:12px}
+    .note{font-size:13px;color:var(--muted);margin-top:6px}
+    @media(max-width:980px){ .layout{flex-direction:column} .left,.right{flex:unset} }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%23ffffff' opacity='0.06'/><path d='M4 7h16v2H4zM4 11h10v2H4zM4 15h8v2H4z' fill='%23ffffff' opacity='0.9'/></svg>" alt="logo" style="width:36px;height:36px;border-radius:6px;">
+      <div>
+        <h1>Transformar PDF → XLSX / DOCX</h1>
+        <div class="sub">Envie um PDF — visualize fielmente, edite no lugar e exporte preservando colunas e layout.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell">
+    <div class="card">
+      <div class="controls">
+        <div style="min-width:260px">
+          <label>Escolher arquivo (PDF)</label>
+          <input id="file" type="file" accept="application/pdf" />
+        </div>
+
+        <div style="min-width:160px">
+          <label>Páginas (ex: 1,3-5)</label>
+          <input id="pages" placeholder="deixe vazio = todas"/>
+        </div>
+
+        <div style="min-width:160px">
+          <label>Detecção de tabelas</label>
+          <div><input id="detectTables" type="checkbox" checked/> <span style="margin-left:8px" class="note">usar heurística para criar colunas</span></div>
+        </div>
+
+        <div style="margin-left:auto;display:flex;gap:8px;align-items:end">
+          <button id="previewBtn" class="btn">Visualizar (render)</button>
+          <button id="overlayToggle" class="btn secondary">Mostrar/ocultar edição WYSIWYG</button>
+        </div>
+      </div>
+
+      <div class="layout">
+        <!-- esquerda: visualização fiel do PDF + camada de texto editável -->
+        <div class="left">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><strong>Visualização do documento</strong></div>
+            <div class="note">Edite texto clicando nos trechos (modo WYSIWYG).</div>
+          </div>
+
+          <div id="viewer" class="viewer" tabindex="0">
+            <!-- páginas renderizadas aqui -->
+          </div>
+
+          <div class="note" style="margin-top:8px">Use o botão "Converter para tabela" (direita) para transformar o texto em planilha editável.</div>
+        </div>
+
+        <!-- direita: tabela editável -->
+        <div class="right">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><strong>Tabela editável (resultado)</strong></div>
+            <div class="note">Edite células e depois exporte.</div>
+          </div>
+
+          <div style="margin-top:8px">
+            <div style="display:flex;gap:8px;align-items:center">
+              <button id="toTableBtn" class="btn">Converter para tabela</button>
+              <button id="addRow" class="btn secondary">+ Linha</button>
+              <button id="addCol" class="btn secondary">+ Coluna</button>
+              <button id="fitCols" class="btn secondary">Auto-detect Cols</button>
+            </div>
+          </div>
+
+          <div style="margin-top:10px" class="tableWrap" id="tableWrap">
+            <table id="dataTable">
+              <thead id="tableHead"><tr><th>Coluna 1</th></tr></thead>
+              <tbody id="tableBody"><tr><td contenteditable="true">(vazio)</td></tr></tbody>
+            </table>
+          </div>
+
+          <div class="actions">
+            <button id="exportXlsx" class="btn">Baixar .xlsx</button>
+            <button id="exportDocx" class="btn">Baixar .docx</button>
+            <button id="exportDoc" class="btn secondary">Baixar .doc (fallback)</button>
+            <button id="clearTable" class="btn secondary">Limpar</button>
+          </div>
+
+          <div class="note" style="margin-top:8px">Ao exportar .docx, tentamos preservar tabelas. Se não for possível, o .doc (HTML) é gerado como fallback.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+  Implementação principal:
+  - Renderiza páginas com pdf.js em canvas.
+  - Para cada página também cria uma textLayer com spans posicionados (usando transform) que são contenteditable.
+  - A edição na textLayer altera o texto que será usado para gerar a tabela / docx.
+  - Heurística de detecção de colunas: quebra por 2+ espaços, tabs ou pipes.
+  - Exporta .xlsx via SheetJS e .docx via docx (UMD). Fallback .doc (HTML) também disponível.
+*/
+
+/* configurações pdf.js */
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+const fileInput = document.getElementById('file');
+const pagesInput = document.getElementById('pages');
+const previewBtn = document.getElementById('previewBtn');
+const viewer = document.getElementById('viewer');
+const detectTablesEl = document.getElementById('detectTables');
+const overlayToggle = document.getElementById('overlayToggle');
+
+const toTableBtn = document.getElementById('toTableBtn');
+const addRowBtn = document.getElementById('addRow');
+const addColBtn = document.getElementById('addCol');
+const fitColsBtn = document.getElementById('fitCols');
+const exportXlsxBtn = document.getElementById('exportXlsx');
+const exportDocxBtn = document.getElementById('exportDocx');
+const exportDocBtn = document.getElementById('exportDoc');
+const clearTableBtn = document.getElementById('clearTable');
+
+const tableHead = document.getElementById('tableHead');
+const tableBody = document.getElementById('tableBody');
+const dataTable = document.getElementById('dataTable');
+
+let pdfDoc = null;
+let currentPagesRendered = []; // keep refs to canvases and textLayers
+let overlayVisible = true;
+let lastLoadedFileName = 'documento';
+
+/* util: parse page ranges like "1,3-5" */
+function parsePageRange(input, maxPages){
+  if(!input) return null;
+  const parts = input.split(',').map(s=>s.trim()).filter(Boolean);
+  const pages = new Set();
+  for(const p of parts){
+    if(p.includes('-')){
+      const [a,b]=p.split('-').map(x=>parseInt(x,10));
+      if(Number.isNaN(a)||Number.isNaN(b)) continue;
+      for(let i=a;i<=b;i++) pages.add(i);
+    } else {
+      const n = parseInt(p,10); if(Number.isNaN(n)) continue; pages.add(n);
+    }
+  }
+  return Array.from(pages).filter(n=>n>=1 && n<=maxPages).sort((a,b)=>a-b);
+}
+
+/* Renderiza o PDF e cria text layers posicionadas e contenteditable */
+async function renderPDF(arrayBuffer, pageRange=null){
+  viewer.innerHTML = ''; currentPagesRendered = [];
+  pdfDoc = await pdfjsLib.getDocument({data:arrayBuffer}).promise;
+  const total = pdfDoc.numPages;
+  const pagesToRead = pageRange || Array.from({length:total},(_,i)=>i+1);
+
+  for(let i=0;i<pagesToRead.length;i++){
+    const pno = pagesToRead[i];
+    const page = await pdfDoc.getPage(pno);
+
+    // escala responsiva: width 800
+    const scale = 1.4; // fixed scale for readable canvas - you can allow zoom later
+    const viewport = page.getViewport({scale});
+
+    // container for page (canvas + overlay)
+    const pageWrap = document.createElement('div');
+    pageWrap.style.position = 'relative';
+    pageWrap.style.margin = '10px 0';
+    pageWrap.style.display = 'flex';
+    pageWrap.style.justifyContent = 'center';
+    pageWrap.style.width = '100%';
+
+    // canvas
+    const canvas = document.createElement('canvas');
+    canvas.className = 'pageCanvas';
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    canvas.style.width = Math.round(viewport.width) + 'px';
+    canvas.style.height = Math.round(viewport.height) + 'px';
+    const ctx = canvas.getContext('2d');
+
+    // draw page into canvas
+    await page.render({canvasContext: ctx, viewport}).promise;
+
+    // create textLayer container (absolute positioned over canvas)
+    const textLayer = document.createElement('div');
+    textLayer.className = 'textLayer';
+    textLayer.style.left = '0';
+    textLayer.style.top = '0';
+    textLayer.style.width = canvas.style.width;
+    textLayer.style.height = canvas.style.height;
+    textLayer.style.pointerEvents = 'auto';
+    textLayer.style.position = 'absolute';
+
+    // optional: background for editable mode (transparent)
+    textLayer.dataset.page = pno;
+
+    // extract text content items (pdf.js)
+    const content = await page.getTextContent();
+    // each item has transform: [a,b,c,d,e,f] where e,f are text position in PDF units
+    // we'll convert using viewport transform
+    content.items.forEach((item, idx) => {
+      const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+      // tx: [a, b, c, d, e, f] where e,f are positions in px
+      const x = tx[4];
+      // pdf y origin is bottom -> viewport height - y - height
+      const y = tx[5];
+      // width approximated via item.width*scale
+      const w = (item.width || (item.str.length * 5)) * viewport.scale;
+      // create span
+      const span = document.createElement('span');
+      span.textContent = item.str;
+      span.style.left = (x) + 'px';
+      // place using transform: invert y coordinate (text positioning in pdfjs is different)
+      // We use top = y - approx height
+      const approxHeight = (item.height || 10) * viewport.scale;
+      span.style.top = (viewport.height - y - approxHeight) + 'px';
+      span.style.fontSize = Math.max(10, Math.round(approxHeight * 0.9)) + 'px';
+      span.style.transformOrigin = '0 0';
+      span.style.pointerEvents = 'auto';
+      span.contentEditable = true; // make editable
+      span.dataset.orig = item.str;
+      // simple styling for edit focus
+      span.style.padding = '0 2px';
+      span.style.background = 'transparent';
+      span.style.borderRadius = '2px';
+      span.addEventListener('input', ()=>{ span.dataset.edited = '1'; });
+      textLayer.appendChild(span);
+    });
+
+    // append to pageWrap
+    pageWrap.appendChild(canvas);
+    pageWrap.appendChild(textLayer);
+    viewer.appendChild(pageWrap);
+
+    // store references
+    currentPagesRendered.push({pageNumber: pno, canvas, textLayer, viewport});
+  }
+}
+
+/* Extração dos textos editados de todas as textLayers -> junta em um único texto (mantendo a ordem de páginas) */
+function extractEditedTextAllPages(){
+  if(!currentPagesRendered.length) return '';
+  const pagesText = [];
+  currentPagesRendered.forEach(p => {
+    const spans = Array.from(p.textLayer.querySelectorAll('span'));
+    // order spans approximately by top then left
+    spans.sort((a,b)=>{
+      const ay = parseFloat(a.style.top||0), by = parseFloat(b.style.top||0);
+      if(Math.abs(ay - by) > 3) return ay - by;
+      const ax = parseFloat(a.style.left||0), bx = parseFloat(b.style.left||0);
+      return ax - bx;
+    });
+    const lines = [];
+    // simple: group by y (top) into lines
+    let currentY = null, currentLine = [];
+    spans.forEach(s=>{
+      const y = Math.round(parseFloat(s.style.top||0));
+      const txt = s.textContent.replace(/\u00A0/g,' ').trim();
+      if(currentY === null) { currentY = y; currentLine.push(txt); }
+      else if(Math.abs(y - currentY) <= 6){ currentLine.push(txt); }
+      else { lines.push(currentLine.join(' ')); currentLine = [txt]; currentY = y; }
+    });
+    if(currentLine.length) lines.push(currentLine.join(' '));
+    pagesText.push(lines.join('\n'));
+  });
+  return pagesText.join('\n\n');
+}
+
+/* Heurística para transformar um grande texto em rows/cols */
+function textToRowsHeuristic(text){
+  const lines = text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  const rows = lines.map(line=>{
+    if(/\s{2,}|\t/.test(line)) return line.split(/\s{2,}|\t/).map(c=>c.trim());
+    if(line.indexOf('|') >= 0) return line.split('|').map(c=>c.trim());
+    if(line.indexOf(';') >= 0) return line.split(';').map(c=>c.trim());
+    return [line];
+  });
+  return rows;
+}
+
+/* Build table in right pane from rows (aoa) */
+function buildTableFromRows(rows){
+  tableHead.innerHTML = ''; tableBody.innerHTML = '';
+  const maxCols = Math.max(1, ...rows.map(r=>r.length));
+  const trh = document.createElement('tr');
+  for(let c=0;c<maxCols;c++){
+    const th = document.createElement('th'); th.textContent = `Col ${c+1}`; trh.appendChild(th);
+  }
+  tableHead.appendChild(trh);
+  rows.forEach(r=>{
+    const tr = document.createElement('tr');
+    for(let c=0;c<maxCols;c++){
+      const td = document.createElement('td'); td.contentEditable = 'true';
+      td.textContent = r[c] || '';
+      tr.appendChild(td);
+    }
+    tableBody.appendChild(tr);
+  });
+}
+
+/* Read table to array of arrays */
+function tableToAoa(){
+  const aoa = [];
+  const trs = tableBody.querySelectorAll('tr');
+  trs.forEach(tr=>{
+    const row = Array.from(tr.children).map(td => td.textContent || '');
+    aoa.push(row);
+  });
+  return aoa;
+}
+
+/* Button handlers */
+previewBtn.addEventListener('click', async ()=>{
+  const file = fileInput.files && fileInput.files[0];
+  if(!file){ alert('Escolha um arquivo PDF primeiro.'); return; }
+  lastLoadedFileName = file.name.replace(/\.pdf$/i,'');
+  const arrayBuffer = await file.arrayBuffer();
+  const parsedRange = parsePageRange(pagesInput.value, 10000); // we'll validate inside render
+  // render
+  try{
+    await renderPDF(arrayBuffer, parsedRange);
+    alert('Visualização pronta. Clique nos trechos para editar (modo WYSIWYG). Quando quiser, clique em "Converter para tabela" à direita.');
+  }catch(err){
+    console.error(err);
+    alert('Erro ao renderizar PDF: '+ (err && err.message ? err.message : err));
+  }
+});
+
+overlayToggle.addEventListener('click', ()=>{
+  overlayVisible = !overlayVisible;
+  currentPagesRendered.forEach(p=>{
+    p.textLayer.style.display = overlayVisible ? 'block' : 'none';
+  });
+});
+
+/* Converter o texto editado para tabela */
+toTableBtn.addEventListener('click', ()=>{
+  const fullText = extractEditedTextAllPages();
+  if(!fullText) return alert('Nenhum texto encontrado ou nenhuma página renderizada.');
+  const rows = detectTablesEl.checked ? textToRowsHeuristic(fullText) : fullText.split(/\r?\n/).map(l=>[l]);
+  buildTableFromRows(rows);
+});
+
+/* adiciona linha/coluna */
+addRowBtn.addEventListener('click', ()=>{
+  const cols = tableHead.querySelectorAll('th').length || 1;
+  const tr = document.createElement('tr');
+  for(let i=0;i<cols;i++){ const td=document.createElement('td'); td.contentEditable='true'; td.textContent=''; tr.appendChild(td); }
+  tableBody.appendChild(tr);
+});
+addColBtn.addEventListener('click', ()=>{
+  const cols = tableHead.querySelectorAll('th').length || 0;
+  const newIdx = cols + 1;
+  const th = document.createElement('th'); th.textContent = 'Col ' + newIdx;
+  const headRow = tableHead.querySelector('tr') || document.createElement('tr');
+  if(!tableHead.querySelector('tr')) tableHead.appendChild(headRow);
+  headRow.appendChild(th);
+  tableBody.querySelectorAll('tr').forEach(tr=>{
+    const td = document.createElement('td'); td.contentEditable = 'true'; td.textContent = ''; tr.appendChild(td);
+  });
+});
+
+/* tentativa automática para detectar colunas pela linha com maior número de "quebras" */
+fitColsBtn.addEventListener('click', ()=>{
+  // pega texto e detecta colunas pelo 최대 linhas
+  const fullText = extractEditedTextAllPages();
+  if(!fullText) return alert('Nenhum texto para detectar colunas.');
+  const allLines = fullText.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  let best = null;
+  allLines.forEach(l=>{
+    const parts = l.split(/\s{2,}|\t|\|/).filter(Boolean);
+    if(!best || parts.length > best.parts.length) best = {line:l, parts};
+  });
+  if(!best) return alert('Não foi possível detectar colunas automaticamente.');
+  // agora reconstruir rows usando esse separador
+  const sep = (best.line.indexOf('|')>=0) ? '|' : null;
+  const rows = allLines.map(l=> {
+    if(sep) return l.split(sep).map(x=>x.trim());
+    return l.split(/\s{2,}|\t/).map(x=>x.trim());
+  });
+  buildTableFromRows(rows);
+});
+
+/* export xlsx */
+exportXlsxBtn.addEventListener('click', ()=>{
+  try{
+    const wb = XLSX.utils.book_new();
+    const aoa = tableToAoa();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const wbout = XLSX.write(wb, {bookType:'xlsx', type:'array'});
+    const blob = new Blob([wbout],{type:'application/octet-stream'});
+    const filename = lastLoadedFileName + '.xlsx';
+    const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),5000);
+    alert('.xlsx gerado!');
+  }catch(err){
+    console.error(err); alert('Erro ao gerar .xlsx: ' + err.message);
+  }
+});
+
+/* export docx using docx (UMD) - converts table if present */
+exportDocxBtn.addEventListener('click', async ()=>{
+  try{
+    if(window.docx === undefined){ // docx lib not loaded
+      alert('Biblioteca docx não carregada — gerando fallback .doc (HTML).');
+      return exportDocFallback();
+    }
+    // montar docx document
+    const { Document, Packer, Paragraph, Table, TableRow, TableCell, TextRun } = docx;
+    const doc = new Document();
+
+    // se a tabela contém mais de 1 coluna -> gerar uma tabela no docx
+    const aoa = tableToAoa();
+    if(aoa.length > 0 && aoa[0].length > 1){
+      const rows = aoa.map(r => {
+        return new TableRow({
+          children: r.map(cellText => new TableCell({ children: [ new Paragraph(String(cellText)) ] }))
+        });
+      });
+      const table = new Table({ rows });
+      doc.addSection({ children: [table] });
+    } else {
+      // caso contrário: adicionar o texto completo (mantendo quebras)
+      const textAll = aoa.map(r=>r.join(' ')).join('\n');
+      const paras = textAll.split('\n').map(p => new Paragraph({ children: [ new TextRun(String(p)) ] }));
+      doc.addSection({ children: paras });
+    }
+
+    const packer = new Packer();
+    const blob = await packer.toBlob(doc);
+    const filename = lastLoadedFileName + '.docx';
+    const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),5000);
+    alert('.docx gerado!');
+  }catch(err){
+    console.error(err);
+    alert('Erro ao gerar .docx: ' + (err && err.message ? err.message : err));
+    // fallback
+    exportDocFallback();
+  }
+});
+
+/* fallback: exportar .doc (HTML) */
+function exportDocFallback(){
+  const aoa = tableToAoa();
+  // build HTML table
+  let html = '<!doctype html><html><head><meta charset="utf-8"><title>' + escapeHtml(lastLoadedFileName) + '</title></head><body>';
+  if(aoa.length && aoa[0].length > 1){
+    html += '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;">';
+    aoa.forEach(row=>{
+      html += '<tr>';
+      row.forEach(cell => { html += '<td>' + escapeHtml(cell) + '</td>'; });
+      html += '</tr>';
+    });
+    html += '</table>';
+  } else {
+    html += '<pre>' + escapeHtml(aoa.map(r=>r.join(' ')).join('\n')) + '</pre>';
+  }
+  html += '</body></html>';
+  const blob = new Blob([html], {type:'application/msword'});
+  const filename = lastLoadedFileName + '.doc';
+  const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),5000);
+}
+
+/* export .doc explicit (fallback button) */
+exportDocBtn.addEventListener('click', exportDocFallback);
+
+/* clear table */
+clearTableBtn.addEventListener('click', ()=>{
+  tableHead.innerHTML = '<tr><th>Coluna 1</th></tr>';
+  tableBody.innerHTML = '<tr><td contenteditable="true">(vazio)</td></tr>';
+});
+
+/* small helper */
+function escapeHtml(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+/* UX: when selecting file, name shown */
+fileInput.addEventListener('change', (ev)=>{
+  if(fileInput.files && fileInput.files[0]) lastLoadedFileName = fileInput.files[0].name.replace(/\.pdf$/i,'');
+});
+
+/* init */
+(function init(){
+  // nothing to init for now
+})();
+</script>
+
+</body>
+</html>
